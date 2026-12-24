@@ -1,0 +1,17 @@
+name: kernel tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: sudo apt-get update && sudo apt-get install -y nasm qemu-system-x86
+      - name: Build
+        run: make
+      - name: Boot and run self tests
+        run: make test
