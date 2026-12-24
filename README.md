@@ -2,14 +2,14 @@
 
 A small 32-bit x86 kernel written in freestanding C++. It boots under QEMU and has:
 
-- **Physical memory**: contiguous frame allocator, 2 bits per frame, with separate kernel and process pools
-- **Paging**: two-level page tables with demand paging. The page directory maps itself (recursive mapping), so page tables can live anywhere in physical memory.
-- **Virtual memory pools**: region allocator on top of paging. The kernel heap (`new` / `delete`) is one of them.
+- **Physical memory**: contiguous frame allocator with separate kernel and process pools
+- **Paging**: two-level page tables with demand paging and a recursively mapped page directory
+- **Virtual memory pools**: region allocator on top of paging, also used for the kernel heap (`new` / `delete`)
 - **Kernel threads**: context switching and a FIFO scheduler that cleans up finished threads
-- **Disk**: ATA PIO driver whose waiting threads give up the CPU while the device is busy
+- **Disk**: ATA PIO driver that yields the CPU while the device is busy
 - **File system**: inode table and free-block bitmap on disk, with sequential file reads and writes
 
-At boot the kernel runs a self-test suite. The tests run as concurrent threads that share the disk and the heap. When they finish, the kernel prints a summary and exits QEMU with a pass or fail code, so `make test` works in CI.
+At boot it runs self tests as concurrent threads sharing the disk and heap, then exits QEMU with a pass or fail code, so `make test` works in CI.
 
 ## Build and run
 
@@ -25,19 +25,9 @@ make VERBOSE=1  # also log page faults, allocations and file operations
 
 The 10 MB disk image (`build/c.img`) is created on first run.
 
-Expected output:
+A successful run ends with:
 
 ```
-[PASS] page table demand paging
-Kernel is up. Starting test threads.
-
-ticker: burst 0
-...
-[PASS] scheduler round trip (ticker)
-[PASS] vm pools (code pool + kernel heap via new/delete)
-[PASS] file system (30 iterations + remount)
-[PASS] non-blocking disk raw block I/O
-
 == 791 checks passed, 0 failed
 ALL TESTS PASSED
 ```
@@ -76,20 +66,8 @@ src/
 
 ## Design notes
 
-**Thread stacks are never demand paged.** If a stack page were missing, the push that touches it would fault, and the CPU would then try to push the fault frame onto that same missing page. That is a double fault. Stacks therefore come from the identity mapped kernel frame pool and go back to it when the thread is deleted.
+**Thread stacks are never demand paged.** A push to a missing stack page would fault, and pushing the fault frame onto that same page would double fault. Stacks therefore come from the identity mapped kernel frame pool.
 
-**The disk is shared safely.** A thread that has issued an ATA command owns the controller until its 512 bytes have moved, so another thread cannot slip a command in between. While the device is busy, the thread waits in a blocked queue. The scheduler moves it back to the ready queue on the next context switch after the disk is ready. If no other thread can run, it polls instead.
+**The disk is shared safely.** A thread owns the controller for a whole block transfer, so commands never interleave. While the device is busy it waits in a blocked queue, which the scheduler checks on each yield. If no other thread can run, it polls instead.
 
-**The page fault handler only handles missing pages.** A protection fault on a page that is already mapped stops the kernel instead of replacing that page with a fresh frame. A fault outside every registered VM pool also stops it.
-
-## Possible next steps
-
-- Round-robin preemption driven by the timer interrupt
-- Waking disk waiters from the IDE interrupt instead of polling on each yield
-- A small-object allocator on the heap (each `new` currently takes at least one page)
-- Multi-block files and a larger free-block bitmap
-- Coalescing adjacent free regions in the VM pool
-
-## Credits
-
-The base framework is by R. Bettati: boot code, descriptor tables, console, the ATA driver, class interfaces and the original test drivers. The low-level thread switch is derived from David Hovemeyer's GeekOS. Files keep their original author headers.
+**The page fault handler only handles missing pages.** Protection faults, and faults outside every registered VM pool, stop the kernel.
